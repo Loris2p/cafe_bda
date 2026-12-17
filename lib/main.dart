@@ -1,7 +1,10 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_core/firebase_core.dart' hide FirebaseService;
 import 'package:firebase_performance/firebase_performance.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -15,6 +18,7 @@ import 'screens/change_password_screen.dart';
 import 'models/app_user.dart';
 import 'core/app_theme.dart';
 import 'core/utils.dart';
+import 'widgets/google_sign_in_button.dart';
 
 /// Provider gérant les droits d'accès administrateur.
 class AdminProvider with ChangeNotifier {
@@ -303,7 +307,60 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
+  StreamSubscription<GoogleSignInAuthenticationEvent>? _googleAuthSub;
   bool _isLoading = false;
+  bool _googleReady = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _initGoogleSignIn();
+  }
+
+  Future<void> _initGoogleSignIn() async {
+    final authService = context.read<AuthService>();
+    try {
+      await authService.initGoogleSignIn();
+      if (!mounted) return;
+
+      if (!authService.supportsDirectGoogleAuthenticate) {
+        _googleAuthSub = authService.googleAuthEvents.listen(
+          (event) {
+            if (event is GoogleSignInAuthenticationEventSignIn) {
+              _handleGoogleAccount(event.user);
+            }
+          },
+          onError: (Object error) {
+            if (!mounted) return;
+            showCustomSnackBar(
+              context,
+              message: 'Erreur Google Sign-In : $error',
+              backgroundColor: Colors.redAccent,
+              icon: Icons.lock_person_outlined,
+            );
+          },
+        );
+      }
+
+      setState(() => _googleReady = true);
+
+      if (kIsWeb) {
+        unawaited(
+          authService.attemptGoogleLightweightSignIn().catchError((_) {}),
+        );
+      }
+    } catch (_) {
+      // L'authentification email/mot de passe reste disponible même si GIS échoue à s'initialiser.
+    }
+  }
+
+  @override
+  void dispose() {
+    _googleAuthSub?.cancel();
+    _emailController.dispose();
+    _passwordController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -415,6 +472,32 @@ class _LoginScreenState extends State<LoginScreen> {
                                   ),
                                   child: const Text('SE CONNECTER'),
                                 ),
+                                if (_googleReady) ...[
+                                  const SizedBox(height: 20),
+                                  Row(
+                                    children: [
+                                      const Expanded(child: Divider()),
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                        ),
+                                        child: Text(
+                                          'ou',
+                                          style: TextStyle(
+                                            color: context.textMuted,
+                                            fontSize: 13,
+                                          ),
+                                        ),
+                                      ),
+                                      const Expanded(child: Divider()),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 20),
+                                  GoogleSignInButton(
+                                    onPressed: _handleMobileGoogleLogin,
+                                    isDark: isDark,
+                                  ),
+                                ],
                                 const SizedBox(height: 16),
                                 TextButton(
                                   onPressed: _handleForgotPassword,
@@ -480,6 +563,48 @@ class _LoginScreenState extends State<LoginScreen> {
       showCustomSnackBar(
         context, 
         message: 'Échec de connexion : $e', 
+        backgroundColor: Colors.redAccent,
+        icon: Icons.lock_person_outlined,
+      );
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _handleMobileGoogleLogin() async {
+    if (_isLoading) return;
+    setState(() => _isLoading = true);
+    try {
+      final signedIn = await context.read<AuthService>().signInWithGoogle();
+      if (signedIn && mounted) {
+        context.read<AdminProvider>().setAdmin(false);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      showCustomSnackBar(
+        context,
+        message: 'Échec de connexion Google : $e',
+        backgroundColor: Colors.redAccent,
+        icon: Icons.lock_person_outlined,
+      );
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _handleGoogleAccount(GoogleSignInAccount account) async {
+    if (_isLoading) return;
+    setState(() => _isLoading = true);
+    try {
+      await context.read<AuthService>().signInWithGoogleAccount(account);
+      if (mounted) {
+        context.read<AdminProvider>().setAdmin(false);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      showCustomSnackBar(
+        context,
+        message: 'Échec de connexion Google : $e',
         backgroundColor: Colors.redAccent,
         icon: Icons.lock_person_outlined,
       );
