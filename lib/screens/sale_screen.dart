@@ -7,6 +7,7 @@ import '../models/transaction.dart';
 import '../models/app_user.dart';
 import '../services/firebase_service.dart';
 import '../widgets/student_search_delegate.dart';
+import '../widgets/product_search_delegate.dart';
 import '../main.dart';
 import '../core/app_theme.dart';
 import '../core/utils.dart';
@@ -49,7 +50,6 @@ class _SaleScreenState extends State<SaleScreen> {
     }
   }
 
-  // Produits express pour ventes "à la va-vite" en cas de rush
   final List<Product> _expressProducts = [
     Product(
       id: '',
@@ -77,54 +77,878 @@ class _SaleScreenState extends State<SaleScreen> {
     ),
   ];
 
+  Future<void> _openProductSearch(List<Product> allProducts) async {
+    final result = await showSearch<Product?>(
+      context: context,
+      delegate: ProductSearchDelegate(allProducts),
+    );
+    if (result == null || !mounted) return;
+
+    if (result.isOutOfStock) {
+      showCustomSnackBar(
+        context,
+        message: '${result.name} est en rupture totale (ni au bureau, ni en réserve).',
+        backgroundColor: Colors.red,
+        icon: Icons.cancel,
+      );
+      return;
+    }
+    if (result.needsDeskTransfer) {
+      _showPromptTransferDialog(context, result);
+      return;
+    }
+    setState(() {
+      _selectedProduct = result;
+      _quantity = 1;
+    });
+  }
+
+  IconData _categoryIcon(Product p) {
+    if (p.category == ProductCategories.the) {
+      return Icons.emoji_food_beverage;
+    }
+    if (p.subCategory == ProductCategories.subDolceGusto) {
+      return Icons.coffee_maker;
+    }
+    return Icons.coffee;
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Nouvelle Vente')),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildSectionTitle('Client'),
-            const SizedBox(height: 12),
-            _buildStudentSelector(),
-            const SizedBox(height: 28),
+    return StreamBuilder<List<Product>>(
+      stream: _productsStream,
+      builder: (context, productSnapshot) {
+        final allProducts = productSnapshot.data ?? [];
 
-            _buildSectionTitle('Mode de règlement'),
-            const SizedBox(height: 12),
-            _buildModernPaymentSelector(),
-            if (_paymentMethod == 'Autre') ...[
-              const SizedBox(height: 16),
-              TextField(
-                controller: _otherPaymentController,
-                decoration: const InputDecoration(
-                  labelText: 'Précisez le moyen de paiement',
-                  hintText: 'Ex: Chèque, BDA...',
-                  prefixIcon: Icon(Icons.edit_note),
+        Product? activeProduct = _selectedProduct;
+        if (activeProduct != null && activeProduct.id.isNotEmpty) {
+          final match = allProducts.where((p) => p.id == activeProduct!.id);
+          if (match.isNotEmpty) {
+            activeProduct = match.first;
+          }
+        }
+
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('Nouvelle Vente'),
+            actions: [
+              IconButton(
+                tooltip: 'Rechercher un café / thé',
+                icon: const Icon(Icons.search),
+                onPressed: () => _openProductSearch(allProducts),
+              ),
+              const SizedBox(width: 4),
+            ],
+          ),
+          body: LayoutBuilder(
+            builder: (context, constraints) {
+              final isWide = constraints.maxWidth >= 780;
+              if (isWide) {
+                return _buildDesktopPosLayout(
+                  productSnapshot,
+                  allProducts,
+                  activeProduct,
+                  constraints.maxWidth,
+                );
+              }
+              return _buildMobileLayout(
+                productSnapshot,
+                allProducts,
+                activeProduct,
+              );
+            },
+          ),
+        );
+      },
+    );
+  }
+
+  // =========================================================================
+  // LAYOUT MOBILE (< 780px) : En-tête condensé + Liste compacte + Sticky bar
+  // =========================================================================
+  Widget _buildMobileLayout(
+    AsyncSnapshot<List<Product>> snapshot,
+    List<Product> allProducts,
+    Product? activeProduct,
+  ) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+          child: Column(
+            children: [
+              _buildStudentSelector(compact: true),
+              const SizedBox(height: 10),
+              _buildPaymentSelector(compact: true),
+              if (_paymentMethod == 'Autre') ...[
+                const SizedBox(height: 8),
+                _buildOtherPaymentField(),
+              ],
+            ],
+          ),
+        ),
+        Divider(height: 1, color: context.borderColor),
+        _buildCatalogToolbar(allProducts, showSearchLabel: false),
+        Expanded(
+          child: _buildCatalogContent(
+            snapshot,
+            allProducts,
+            activeProduct,
+            useTwoColumns: false,
+          ),
+        ),
+        _buildMobileStickyCheckout(activeProduct),
+      ],
+    );
+  }
+
+  // =========================================================================
+  // LAYOUT DESKTOP / POS (>= 780px) : Catalogue à gauche | Ticket à droite
+  // =========================================================================
+  Widget _buildDesktopPosLayout(
+    AsyncSnapshot<List<Product>> snapshot,
+    List<Product> allProducts,
+    Product? activeProduct,
+    double maxWidth,
+  ) {
+    final useTwoColumnsInCatalog = maxWidth >= 1150;
+    final panelWidth = (maxWidth * 0.36).clamp(330.0, 420.0);
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Colonne gauche : Catalogue produits
+        Expanded(
+          child: Column(
+            children: [
+              _buildCatalogToolbar(allProducts, showSearchLabel: true),
+              Divider(height: 1, color: context.borderColor),
+              Expanded(
+                child: _buildCatalogContent(
+                  snapshot,
+                  allProducts,
+                  activeProduct,
+                  useTwoColumns: useTwoColumnsInCatalog,
                 ),
               ),
             ],
-            const SizedBox(height: 28),
+          ),
+        ),
+        VerticalDivider(width: 1, thickness: 1, color: context.borderColor),
+        // Colonne droite : Panneau Caisse / Ticket
+        SizedBox(
+          width: panelWidth,
+          child: _buildDesktopTicketPanel(activeProduct),
+        ),
+      ],
+    );
+  }
 
-            // Section Ventes Express (Rush)
-            _buildExpressSalesSection(),
-            const SizedBox(height: 12),
+  Widget _buildDesktopTicketPanel(Product? activeProduct) {
+    final primary = Theme.of(context).primaryColor;
+    final maxAvailable = (activeProduct != null && activeProduct.trackStock)
+        ? activeProduct.stockBureau
+        : 999;
+    final effectiveQty =
+        maxAvailable > 0 ? _quantity.clamp(1, maxAvailable) : 1;
+    final total = (activeProduct?.price ?? 0.0) * effectiveQty;
+    final canProcess =
+        _selectedStudent != null && activeProduct != null && !_isProcessing;
+    final navigator = Navigator.of(context);
 
-            // Section Catalogue de dosettes
-            _buildSectionTitle('Sélectionner une dosette / variété'),
-            const SizedBox(height: 12),
-            _buildCategoryFilterChips(),
-            const SizedBox(height: 12),
-            _buildProductGrid(),
-            const SizedBox(height: 32),
+    String buttonLabel = 'CONFIRMER L\'ACHAT';
+    if (_selectedStudent == null && activeProduct == null) {
+      buttonLabel = 'CHOISIR CLIENT & PRODUIT';
+    } else if (_selectedStudent == null) {
+      buttonLabel = 'CHOISIR UN CLIENT';
+    } else if (activeProduct == null) {
+      buttonLabel = 'CHOISIR UN PRODUIT';
+    }
 
-            if (_selectedProduct != null) ...[
-              _buildSectionTitle('Quantité'),
-              const SizedBox(height: 12),
-              _buildQuantitySelector(),
-              const SizedBox(height: 32),
-              _buildCheckoutSection(),
+    return Container(
+      color: context.surfaceColor,
+      child: Column(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.point_of_sale, color: primary, size: 22),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Ticket de vente',
+                        style: GoogleFonts.poppins(
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                          color: context.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+
+                  _buildPanelLabel('Client'),
+                  const SizedBox(height: 8),
+                  _buildStudentSelector(compact: false),
+                  const SizedBox(height: 18),
+
+                  _buildPanelLabel('Mode de règlement'),
+                  const SizedBox(height: 8),
+                  _buildPaymentSelector(compact: false),
+                  if (_paymentMethod == 'Autre') ...[
+                    const SizedBox(height: 10),
+                    _buildOtherPaymentField(),
+                  ],
+                  const SizedBox(height: 20),
+
+                  _buildPanelLabel('Produit sélectionné'),
+                  const SizedBox(height: 8),
+                  if (activeProduct == null)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 22,
+                      ),
+                      decoration: BoxDecoration(
+                        color: context.subtleSurfaceColor,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: context.borderColor),
+                      ),
+                      child: Column(
+                        children: [
+                          Icon(
+                            Icons.coffee_outlined,
+                            size: 28,
+                            color: context.textMuted,
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Cliquez un produit dans le catalogue\nou utilisez la recherche',
+                            textAlign: TextAlign.center,
+                            style: GoogleFonts.poppins(
+                              fontSize: 12,
+                              color: context.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: primary.withValues(
+                          alpha: context.isDark ? 0.16 : 0.08,
+                        ),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: primary, width: 1.5),
+                      ),
+                      child: Column(
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                width: 38,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                  color: primary,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Icon(
+                                  _categoryIcon(activeProduct),
+                                  color: Colors.white,
+                                  size: 20,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      activeProduct.name,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: GoogleFonts.poppins(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 14,
+                                        color: context.textPrimary,
+                                      ),
+                                    ),
+                                    Text(
+                                      '${activeProduct.price.toStringAsFixed(2)} € / unité',
+                                      style: GoogleFonts.poppins(
+                                        fontSize: 12,
+                                        color: context.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Retirer',
+                                visualDensity: VisualDensity.compact,
+                                onPressed: () => setState(() {
+                                  _selectedProduct = null;
+                                  _quantity = 1;
+                                }),
+                                icon: Icon(
+                                  Icons.close,
+                                  size: 18,
+                                  color: context.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Divider(height: 1, color: context.borderColor),
+                          const SizedBox(height: 10),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'Quantité',
+                                style: GoogleFonts.poppins(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: context.textSecondary,
+                                ),
+                              ),
+                              _buildQuantityStepper(
+                                effectiveQty,
+                                maxAvailable,
+                                primary,
+                              ),
+                            ],
+                          ),
+                          if (activeProduct.trackStock &&
+                              effectiveQty >= maxAvailable &&
+                              maxAvailable > 0)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Text(
+                                'Stock bureau max atteint ($maxAvailable dispo)',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: Colors.orange.shade800,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          // Pied fixe du panneau droit
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: context.surfaceColor,
+              border: Border(top: BorderSide(color: context.borderColor)),
+            ),
+            child: Column(
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Total à régler',
+                      style: GoogleFonts.poppins(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                        color: context.textMuted,
+                      ),
+                    ),
+                    Text(
+                      '${total.toStringAsFixed(2)} €',
+                      style: GoogleFonts.poppins(
+                        fontSize: 26,
+                        fontWeight: FontWeight.bold,
+                        color: primary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                _isProcessing
+                    ? const CircularProgressIndicator()
+                    : ElevatedButton(
+                        onPressed: canProcess
+                            ? () => _processSale(
+                                  navigator,
+                                  activeProduct,
+                                  effectiveQty,
+                                )
+                            : null,
+                        style: ElevatedButton.styleFrom(
+                          minimumSize: const Size(double.infinity, 54),
+                        ),
+                        child: Text(buttonLabel),
+                      ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // =========================================================================
+  // COMPOSANTS PARTAGÉS (CLIENT, PAIEMENT, CATALOGUE, CHECKOUT)
+  // =========================================================================
+  Widget _buildPanelLabel(String text) {
+    return Text(
+      text,
+      style: GoogleFonts.poppins(
+        fontSize: 12,
+        fontWeight: FontWeight.bold,
+        color: context.textMuted,
+      ),
+    );
+  }
+
+  Widget _buildOtherPaymentField() {
+    return TextField(
+      controller: _otherPaymentController,
+      decoration: const InputDecoration(
+        isDense: true,
+        contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        hintText: 'Précisez le moyen de paiement (Ex: Chèque, BDA...)',
+        prefixIcon: Icon(Icons.edit_note, size: 20),
+      ),
+    );
+  }
+
+  Widget _buildStudentSelector({required bool compact}) {
+    return StreamBuilder<List<Student>>(
+      stream: _studentsStream,
+      builder: (context, snapshot) {
+        final students = snapshot.data ?? [];
+        final selected = _selectedStudent;
+        final isNegative = selected != null && selected.balance < 0;
+
+        return InkWell(
+          onTap: () async {
+            final result = await showSearch<Student?>(
+              context: context,
+              delegate: StudentSearchDelegate(students),
+            );
+            if (result != null && mounted) {
+              setState(() => _selectedStudent = result);
+            }
+          },
+          borderRadius: BorderRadius.circular(16),
+          child: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: compact ? 10 : 12,
+            ),
+            decoration: BoxDecoration(
+              color: compact ? context.surfaceColor : context.subtleSurfaceColor,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: selected != null
+                    ? Theme.of(context).primaryColor
+                    : context.borderColor,
+                width: selected != null ? 1.5 : 1,
+              ),
+            ),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: compact ? 17 : 19,
+                  backgroundColor: selected != null
+                      ? Theme.of(context).primaryColor
+                      : context.surfaceVariantColor,
+                  child: Icon(
+                    selected != null ? Icons.person : Icons.person_search,
+                    size: compact ? 18 : 20,
+                    color: selected != null ? Colors.white : context.textMuted,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    selected?.fullName ?? 'Choisir un étudiant',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.poppins(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                      color: selected != null
+                          ? context.textPrimary
+                          : context.textMuted,
+                    ),
+                  ),
+                ),
+                if (selected != null) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isNegative
+                          ? Colors.red.withValues(alpha: 0.15)
+                          : Theme.of(context)
+                              .primaryColor
+                              .withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      '${selected.balance.toStringAsFixed(2)} €',
+                      style: GoogleFonts.poppins(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: isNegative
+                            ? Colors.red
+                            : Theme.of(context).primaryColor,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 4),
+                Icon(Icons.chevron_right, size: 20, color: context.textMuted),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildPaymentSelector({required bool compact}) {
+    final methods = ['Crédit', 'Espèces', 'Lydia', 'Autre'];
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: context.surfaceVariantColor,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        children: methods.map((m) {
+          final isSelected = _paymentMethod == m;
+          return Expanded(
+            child: InkWell(
+              onTap: () => setState(() => _paymentMethod = m),
+              borderRadius: BorderRadius.circular(11),
+              child: Container(
+                padding: EdgeInsets.symmetric(
+                  vertical: compact ? 8 : 10,
+                  horizontal: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: isSelected ? context.surfaceColor : Colors.transparent,
+                  borderRadius: BorderRadius.circular(11),
+                  boxShadow: isSelected
+                      ? [
+                          BoxShadow(
+                            color: Colors.black.withValues(
+                              alpha: context.isDark ? 0.2 : 0.05,
+                            ),
+                            blurRadius: 4,
+                          ),
+                        ]
+                      : [],
+                ),
+                child: Center(
+                  child: Text(
+                    m,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.poppins(
+                      fontSize: 12,
+                      fontWeight:
+                          isSelected ? FontWeight.bold : FontWeight.w500,
+                      color: isSelected
+                          ? Theme.of(context).primaryColor
+                          : context.textMuted,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  Widget _buildCatalogToolbar(
+    List<Product> allProducts, {
+    required bool showSearchLabel,
+  }) {
+    final primary = Theme.of(context).primaryColor;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _buildFilterChip('Tous', Icons.apps),
+                  const SizedBox(width: 6),
+                  _buildFilterChip('Nespresso', Icons.coffee),
+                  const SizedBox(width: 6),
+                  _buildFilterChip('Dolce Gusto', Icons.coffee_maker),
+                  const SizedBox(width: 6),
+                  _buildFilterChip('Thé', Icons.emoji_food_beverage),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Material(
+            color: primary.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(14),
+            child: InkWell(
+              onTap: () => _openProductSearch(allProducts),
+              borderRadius: BorderRadius.circular(14),
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: showSearchLabel ? 12 : 9,
+                  vertical: 9,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.search, size: 19, color: primary),
+                    if (showSearchLabel) ...[
+                      const SizedBox(width: 6),
+                      Text(
+                        'Rechercher',
+                        style: GoogleFonts.poppins(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: primary,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFilterChip(String label, IconData icon) {
+    final isSelected = _selectedCategoryFilter == label;
+    final theme = Theme.of(context);
+    return FilterChip(
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      selected: isSelected,
+      showCheckmark: false,
+      label: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            icon,
+            size: 14,
+            color: isSelected ? Colors.white : context.textSecondary,
+          ),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 12,
+              color: isSelected ? Colors.white : context.textSecondary,
+            ),
+          ),
+        ],
+      ),
+      selectedColor: theme.primaryColor,
+      backgroundColor: context.surfaceColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: isSelected ? theme.primaryColor : context.strongBorderColor,
+        ),
+      ),
+      onSelected: (_) => setState(() => _selectedCategoryFilter = label),
+    );
+  }
+
+  Widget _buildCatalogContent(
+    AsyncSnapshot<List<Product>> snapshot,
+    List<Product> allProducts,
+    Product? activeProduct, {
+    required bool useTwoColumns,
+  }) {
+    if (snapshot.connectionState == ConnectionState.waiting &&
+        !snapshot.hasData) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    final available = allProducts.where((p) => p.isAvailable).toList();
+    final filtered = available.where((p) {
+      if (_selectedCategoryFilter == 'Nespresso') {
+        return p.subCategory == ProductCategories.subNespresso;
+      }
+      if (_selectedCategoryFilter == 'Dolce Gusto') {
+        return p.subCategory == ProductCategories.subDolceGusto;
+      }
+      if (_selectedCategoryFilter == 'Thé') {
+        return p.category == ProductCategories.the;
+      }
+      return true;
+    }).toList();
+
+    final bureauProducts = filtered
+        .where((p) => !p.isOutOfStock && !p.needsDeskTransfer)
+        .toList()
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+
+    final reserveProducts = filtered
+        .where((p) => p.needsDeskTransfer)
+        .toList()
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+      children: [
+        _buildExpressSalesSection(activeProduct),
+        const SizedBox(height: 6),
+        if (bureauProducts.isEmpty && reserveProducts.isEmpty && snapshot.hasData)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 32),
+            child: Center(
+              child: Text(
+                'Aucun produit disponible dans cette sélection.',
+                style: GoogleFonts.poppins(color: context.textMuted),
+              ),
+            ),
+          )
+        else ...[
+          if (bureauProducts.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 20),
+              child: Center(
+                child: Text(
+                  'Aucun produit en stock au bureau dans cette catégorie.',
+                  style: GoogleFonts.poppins(
+                    fontSize: 13,
+                    color: context.textMuted,
+                  ),
+                ),
+              ),
+            )
+          else if (useTwoColumns)
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 10,
+                mainAxisExtent: 64,
+              ),
+              itemCount: bureauProducts.length,
+              itemBuilder: (context, index) =>
+                  _buildCompactProductTile(bureauProducts[index], activeProduct),
+            )
+          else
+            ...bureauProducts.map((p) => Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: _buildCompactProductTile(p, activeProduct),
+                )),
+          if (reserveProducts.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            _buildReserveExpander(reserveProducts),
+          ],
+        ],
+      ],
+    );
+  }
+
+  Widget _buildCompactProductTile(Product p, Product? activeProduct) {
+    final isSelected = activeProduct?.id == p.id && p.id.isNotEmpty;
+    final primary = Theme.of(context).primaryColor;
+
+    return InkWell(
+      onTap: () {
+        setState(() {
+          _selectedProduct = p;
+          _quantity = 1;
+        });
+      },
+      borderRadius: BorderRadius.circular(14),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: isSelected
+              ? primary.withValues(alpha: context.isDark ? 0.22 : 0.10)
+              : context.surfaceColor,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: isSelected ? primary : context.borderColor,
+            width: isSelected ? 1.8 : 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: isSelected ? primary : primary.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(
+                _categoryIcon(p),
+                size: 18,
+                color: isSelected ? Colors.white : primary,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    p.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.poppins(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                      color: context.textPrimary,
+                    ),
+                  ),
+                  Text(
+                    '${p.subCategory} · ${p.price.toStringAsFixed(2)} €',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.poppins(
+                      fontSize: 12,
+                      color: context.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            _buildStockBadge(p),
+            if (isSelected) ...[
+              const SizedBox(width: 6),
+              Icon(Icons.check_circle, size: 19, color: primary),
             ],
           ],
         ),
@@ -132,13 +956,212 @@ class _SaleScreenState extends State<SaleScreen> {
     );
   }
 
-  Widget _buildSectionTitle(String title) {
-    return Text(title, style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 16, color: context.textSecondary));
+  Widget _buildQuantityStepper(int effectiveQty, int maxAvailable, Color primary) {
+    return Container(
+      decoration: BoxDecoration(
+        color: context.surfaceVariantColor,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            onPressed: effectiveQty > 1
+                ? () => setState(() => _quantity = effectiveQty - 1)
+                : null,
+            icon: const Icon(Icons.remove, size: 18),
+            color: primary,
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Text(
+              '$effectiveQty',
+              style: GoogleFonts.poppins(
+                fontSize: 15,
+                fontWeight: FontWeight.bold,
+                color: context.textPrimary,
+              ),
+            ),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            onPressed: effectiveQty < maxAvailable
+                ? () => setState(() => _quantity = effectiveQty + 1)
+                : null,
+            icon: const Icon(Icons.add, size: 18),
+            color: primary,
+          ),
+        ],
+      ),
+    );
   }
 
-  // --- SECTION VENTES EXPRESS EN CAS DE RUSH ---
-  Widget _buildExpressSalesSection() {
-    final isExpressSelected = _expressProducts.any((p) => p.name == _selectedProduct?.name);
+  Widget _buildMobileStickyCheckout(Product? activeProduct) {
+    final primary = Theme.of(context).primaryColor;
+    final navigator = Navigator.of(context);
+
+    return Container(
+      decoration: BoxDecoration(
+        color: context.surfaceColor,
+        border: Border(top: BorderSide(color: context.borderColor)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: context.isDark ? 0.25 : 0.06),
+            blurRadius: 12,
+            offset: const Offset(0, -4),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+          child: activeProduct == null
+              ? Row(
+                  children: [
+                    Icon(
+                      Icons.touch_app_outlined,
+                      size: 20,
+                      color: context.textMuted,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Sélectionnez un produit dans la liste ou via la recherche',
+                        style: GoogleFonts.poppins(
+                          fontSize: 12,
+                          color: context.textMuted,
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              : Builder(
+                  builder: (context) {
+                    final maxAvailable = activeProduct.trackStock
+                        ? activeProduct.stockBureau
+                        : 999;
+                    final effectiveQty =
+                        maxAvailable > 0 ? _quantity.clamp(1, maxAvailable) : 1;
+                    final total = activeProduct.price * effectiveQty;
+                    final canProcess = _selectedStudent != null && !_isProcessing;
+
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    activeProduct.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.poppins(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 14,
+                                      color: context.textPrimary,
+                                    ),
+                                  ),
+                                  Text(
+                                    activeProduct.trackStock &&
+                                            effectiveQty >= maxAvailable &&
+                                            maxAvailable > 0
+                                        ? 'Stock bureau max atteint ($maxAvailable)'
+                                        : '${activeProduct.price.toStringAsFixed(2)} € / unité',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: activeProduct.trackStock &&
+                                              effectiveQty >= maxAvailable &&
+                                              maxAvailable > 0
+                                          ? Colors.orange.shade800
+                                          : context.textMuted,
+                                      fontWeight: activeProduct.trackStock &&
+                                              effectiveQty >= maxAvailable &&
+                                              maxAvailable > 0
+                                          ? FontWeight.w600
+                                          : FontWeight.normal,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            _buildQuantityStepper(
+                              effectiveQty,
+                              maxAvailable,
+                              primary,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Total',
+                                  style: GoogleFonts.poppins(
+                                    fontSize: 11,
+                                    color: context.textMuted,
+                                  ),
+                                ),
+                                Text(
+                                  '${total.toStringAsFixed(2)} €',
+                                  style: GoogleFonts.poppins(
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.bold,
+                                    color: primary,
+                                    height: 1.1,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(width: 16),
+                            Expanded(
+                              child: _isProcessing
+                                  ? const Center(
+                                      child: CircularProgressIndicator(),
+                                    )
+                                  : ElevatedButton(
+                                      onPressed: canProcess
+                                          ? () => _processSale(
+                                                navigator,
+                                                activeProduct,
+                                                effectiveQty,
+                                              )
+                                          : null,
+                                      style: ElevatedButton.styleFrom(
+                                        minimumSize:
+                                            const Size(double.infinity, 48),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 16,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        _selectedStudent == null
+                                            ? 'CHOISIR UN CLIENT'
+                                            : 'CONFIRMER',
+                                      ),
+                                    ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    );
+                  },
+                ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildExpressSalesSection(Product? activeProduct) {
+    final isExpressSelected =
+        _expressProducts.any((p) => p.name == activeProduct?.name);
     return Theme(
       data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
       child: ExpansionTile(
@@ -158,7 +1181,7 @@ class _SaleScreenState extends State<SaleScreen> {
               spacing: 6,
               runSpacing: 4,
               children: _expressProducts.map((p) {
-                final isSelected = _selectedProduct?.name == p.name;
+                final isSelected = activeProduct?.name == p.name;
                 return ChoiceChip(
                   visualDensity: VisualDensity.compact,
                   materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -180,255 +1203,6 @@ class _SaleScreenState extends State<SaleScreen> {
     );
   }
 
-  Widget _buildStudentSelector() {
-    return StreamBuilder<List<Student>>(
-      stream: _studentsStream,
-      builder: (context, snapshot) {
-        final students = snapshot.data ?? [];
-        return InkWell(
-          onTap: () async {
-            final result = await showSearch<Student?>(context: context, delegate: StudentSearchDelegate(students));
-            if (result != null && mounted) setState(() => _selectedStudent = result);
-          },
-          child: Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: context.surfaceColor,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: _selectedStudent != null ? Theme.of(context).primaryColor : context.borderColor, width: 2),
-            ),
-            child: Row(
-              children: [
-                CircleAvatar(
-                  backgroundColor: _selectedStudent != null ? Theme.of(context).primaryColor : context.surfaceVariantColor,
-                  child: Icon(_selectedStudent != null ? Icons.person : Icons.person_search, color: _selectedStudent != null ? Colors.white : context.textMuted),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(_selectedStudent?.fullName ?? 'Choisir un étudiant', style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 16, color: context.textPrimary)),
-                      if (_selectedStudent != null)
-                        Text('Solde actuel: ${_selectedStudent!.balance.toStringAsFixed(2)} €', style: GoogleFonts.poppins(color: context.textMuted, fontSize: 13, fontWeight: FontWeight.w500)),
-                    ],
-                  ),
-                ),
-                Icon(Icons.chevron_right, color: context.textMuted),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildCategoryFilterChips() {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
-          _buildFilterChip('Tous', Icons.apps),
-          const SizedBox(width: 8),
-          _buildFilterChip('Nespresso', Icons.coffee),
-          const SizedBox(width: 8),
-          _buildFilterChip('Dolce Gusto', Icons.coffee_maker),
-          const SizedBox(width: 8),
-          _buildFilterChip('Thé', Icons.emoji_food_beverage),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFilterChip(String label, IconData icon) {
-    final isSelected = _selectedCategoryFilter == label;
-    final theme = Theme.of(context);
-    return FilterChip(
-      selected: isSelected,
-      label: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 15, color: isSelected ? Colors.white : context.textSecondary),
-          const SizedBox(width: 6),
-          Text(label, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: isSelected ? Colors.white : context.textSecondary)),
-        ],
-      ),
-      selectedColor: theme.primaryColor,
-      backgroundColor: context.surfaceColor,
-      checkmarkColor: Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: isSelected ? theme.primaryColor : context.strongBorderColor),
-      ),
-      onSelected: (_) => setState(() => _selectedCategoryFilter = label),
-    );
-  }
-
-  Widget _buildProductGrid() {
-    final width = MediaQuery.of(context).size.width;
-    final crossAxisCount = width > 1000 ? 5 : (width > 600 ? 4 : 2);
-
-    return StreamBuilder<List<Product>>(
-      stream: _productsStream,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        final allProducts = snapshot.data ?? [];
-        final availableProducts = allProducts.where((p) => p.isAvailable).toList();
-
-        final filtered = availableProducts.where((p) {
-          if (_selectedCategoryFilter == 'Nespresso') {
-            return p.subCategory == ProductCategories.subNespresso;
-          }
-          if (_selectedCategoryFilter == 'Dolce Gusto') {
-            return p.subCategory == ProductCategories.subDolceGusto;
-          }
-          if (_selectedCategoryFilter == 'Thé') {
-            return p.category == ProductCategories.the;
-          }
-          return true;
-        }).toList();
-
-        // Seuls les produits en stock au bureau sont affichés dans la grille
-        final products = filtered.where((p) => !p.isOutOfStock && !p.needsDeskTransfer).toList();
-        // Produits dont le bureau est vide mais présents en réserve
-        final reserveProducts = filtered.where((p) => p.needsDeskTransfer).toList();
-
-        if (products.isEmpty && reserveProducts.isEmpty && snapshot.hasData) {
-          return const Center(
-            child: Padding(
-              padding: EdgeInsets.all(20.0),
-              child: Text('Aucun produit disponible dans cette sélection.'),
-            ),
-          );
-        }
-
-        final grid = GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: crossAxisCount,
-            mainAxisSpacing: 12,
-            crossAxisSpacing: 12,
-            childAspectRatio: width > 600 ? 2.0 : 1.6,
-          ),
-          itemCount: products.length,
-          itemBuilder: (context, index) {
-            final p = products[index];
-            final isSelected = _selectedProduct?.id == p.id && p.id.isNotEmpty;
-
-            // États de stock
-            final isOutOfStock = p.isOutOfStock;
-            final needsTransfer = p.needsDeskTransfer;
-
-            return InkWell(
-              onTap: () {
-                if (isOutOfStock) {
-                  showCustomSnackBar(
-                    context,
-                    message: '${p.name} est en rupture totale (ni au bureau, ni en réserve).',
-                    backgroundColor: Colors.red,
-                    icon: Icons.cancel,
-                  );
-                  return;
-                }
-                if (needsTransfer) {
-                  _showPromptTransferDialog(context, p);
-                  return;
-                }
-                setState(() {
-                  _selectedProduct = p;
-                  _quantity = 1;
-                });
-              },
-              borderRadius: BorderRadius.circular(16),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                decoration: BoxDecoration(
-                  color: isOutOfStock
-                      ? context.surfaceVariantColor
-                      : (isSelected ? Theme.of(context).primaryColor : context.surfaceColor),
-                  borderRadius: BorderRadius.circular(16),
-                  boxShadow: [
-                    BoxShadow(
-                      color: isSelected
-                          ? Theme.of(context).primaryColor.withValues(alpha: 0.2)
-                          : Colors.black.withValues(alpha: context.isDark ? 0.15 : 0.03),
-                      blurRadius: 10,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                  border: Border.all(
-                    color: isSelected
-                        ? Theme.of(context).primaryColor
-                        : (needsTransfer ? Colors.amber.shade400 : (isOutOfStock ? context.strongBorderColor : context.borderColor)),
-                    width: isSelected || needsTransfer ? 2 : 1,
-                  ),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(8.0),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        p.name,
-                        textAlign: TextAlign.center,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.poppins(
-                          fontWeight: FontWeight.bold,
-                          fontSize: width > 600 ? 13 : 12,
-                          color: isSelected
-                              ? Colors.white
-                              : (isOutOfStock ? Colors.grey.shade500 : context.textPrimary),
-                          height: 1.2,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '${p.price.toStringAsFixed(2)} €',
-                        style: GoogleFonts.poppins(
-                          fontSize: width > 600 ? 12 : 11,
-                          fontWeight: FontWeight.w600,
-                          color: isSelected
-                              ? Colors.white.withValues(alpha: 0.9)
-                              : (isOutOfStock ? Colors.grey.shade400 : context.textMuted),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-
-                      // Badge de stock dynamique
-                      _buildStockBadge(p, isSelected),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
-        );
-
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (products.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(20.0),
-                child: Center(child: Text('Aucun produit en stock au bureau dans cette sélection.')),
-              )
-            else
-              grid,
-            if (reserveProducts.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              _buildReserveExpander(reserveProducts),
-            ],
-          ],
-        );
-      },
-    );
-  }
-
-  // --- EXPANDER DES PRODUITS EN RÉSERVE (bureau vide) ---
   Widget _buildReserveExpander(List<Product> reserveProducts) {
     final isDark = context.isDark;
     final amberFg = isDark ? Colors.amber.shade300 : Colors.amber.shade900;
@@ -436,18 +1210,28 @@ class _SaleScreenState extends State<SaleScreen> {
     return Theme(
       data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
       child: Material(
-        color: isDark ? Colors.amber.withValues(alpha: 0.12) : Colors.amber.shade50,
+        color: isDark
+            ? Colors.amber.withValues(alpha: 0.12)
+            : Colors.amber.shade50,
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: BorderSide(color: isDark ? Colors.amber.withValues(alpha: 0.35) : Colors.amber.shade200),
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(
+            color: isDark
+                ? Colors.amber.withValues(alpha: 0.35)
+                : Colors.amber.shade200,
+          ),
         ),
         child: ExpansionTile(
           dense: true,
           leading: Icon(Icons.inventory_2, color: amberFg, size: 20),
           title: Text(
             'En réserve (${reserveProducts.length})',
-            style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 13, color: amberFg),
+            style: GoogleFonts.poppins(
+              fontWeight: FontWeight.bold,
+              fontSize: 13,
+              color: amberFg,
+            ),
           ),
           subtitle: Text(
             'Bureau vide : passer au stock pour vendre',
@@ -457,8 +1241,17 @@ class _SaleScreenState extends State<SaleScreen> {
             final boxSize = p.standardBoxSize.clamp(1, p.stockReserve);
             return ListTile(
               dense: true,
-              title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-              subtitle: Text('${p.stockReserve} en réserve · ${p.price.toStringAsFixed(2)} €', style: const TextStyle(fontSize: 11)),
+              title: Text(
+                p.name,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+              subtitle: Text(
+                '${p.stockReserve} en réserve · ${p.price.toStringAsFixed(2)} €',
+                style: const TextStyle(fontSize: 11),
+              ),
               trailing: TextButton.icon(
                 onPressed: () => _quickTransfer(p, boxSize),
                 icon: const Icon(Icons.move_to_inbox, size: 16),
@@ -471,9 +1264,42 @@ class _SaleScreenState extends State<SaleScreen> {
     );
   }
 
+  Widget _buildStockBadge(Product p) {
+    if (!p.trackStock) return const SizedBox.shrink();
+    final isDark = context.isDark;
+    final isLow = p.isLowStock;
+
+    final badgeBg = isLow
+        ? (isDark
+            ? Colors.orange.withValues(alpha: 0.2)
+            : Colors.orange.shade100)
+        : (isDark ? Colors.blue.withValues(alpha: 0.2) : Colors.blue.shade50);
+    final badgeFg = isLow
+        ? (isDark ? Colors.orange.shade300 : Colors.orange.shade900)
+        : (isDark ? Colors.blue.shade200 : Colors.blue.shade900);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: badgeBg,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        '${p.stockBureau} dispo',
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.bold,
+          color: badgeFg,
+        ),
+      ),
+    );
+  }
+
   Future<void> _quickTransfer(Product p, int boxSize) async {
     try {
-      await context.read<FirebaseService>().transferStock(productId: p.id, quantity: boxSize);
+      await context
+          .read<FirebaseService>()
+          .transferStock(productId: p.id, quantity: boxSize);
       if (!mounted) return;
       showCustomSnackBar(
         context,
@@ -483,89 +1309,15 @@ class _SaleScreenState extends State<SaleScreen> {
       );
     } catch (e) {
       if (mounted) {
-        showCustomSnackBar(context, message: 'Erreur transfert : $e', backgroundColor: Colors.red);
+        showCustomSnackBar(
+          context,
+          message: 'Erreur transfert : $e',
+          backgroundColor: Colors.red,
+        );
       }
     }
   }
 
-
-  Widget _buildStockBadge(Product p, bool isSelected) {
-    if (!p.trackStock) return const SizedBox.shrink();
-    final isDark = context.isDark;
-
-    if (p.isOutOfStock) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        decoration: BoxDecoration(
-          color: isDark ? Colors.red.withValues(alpha: 0.2) : Colors.red.shade100,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Text(
-          'Épuisé',
-          style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: isDark ? Colors.red.shade300 : Colors.red),
-        ),
-      );
-    }
-
-    if (p.needsDeskTransfer) {
-      final amberFg = isDark ? Colors.amber.shade300 : Colors.amber.shade900;
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        decoration: BoxDecoration(
-          color: isSelected
-              ? Colors.white.withValues(alpha: 0.25)
-              : (isDark ? Colors.amber.withValues(alpha: 0.2) : Colors.amber.shade100),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.inventory_2, size: 10, color: isSelected ? Colors.white : amberFg),
-            const SizedBox(width: 3),
-            Text(
-              'En réserve (${p.stockReserve})',
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.bold,
-                color: isSelected ? Colors.white : amberFg,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    // Stock bureau OK
-    final isLow = p.isLowStock;
-    final badgeBg = isSelected
-        ? Colors.white.withValues(alpha: 0.25)
-        : (isLow
-            ? (isDark ? Colors.orange.withValues(alpha: 0.2) : Colors.orange.shade100)
-            : (isDark ? Colors.blue.withValues(alpha: 0.2) : Colors.blue.shade50));
-    final badgeFg = isSelected
-        ? Colors.white
-        : (isLow
-            ? (isDark ? Colors.orange.shade300 : Colors.orange.shade900)
-            : (isDark ? Colors.blue.shade200 : Colors.blue.shade900));
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: badgeBg,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(
-        '${p.stockBureau} dispo',
-        style: TextStyle(
-          fontSize: 10,
-          fontWeight: FontWeight.bold,
-          color: badgeFg,
-        ),
-      ),
-    );
-  }
-
-  // Dialogue de transfert rapide si bureau vide lors de la vente
   void _showPromptTransferDialog(BuildContext context, Product p) {
     final boxSize = p.standardBoxSize.clamp(1, p.stockReserve);
 
@@ -596,7 +1348,10 @@ class _SaleScreenState extends State<SaleScreen> {
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Annuler'),
+          ),
           ElevatedButton(
             onPressed: () async {
               try {
@@ -608,7 +1363,10 @@ class _SaleScreenState extends State<SaleScreen> {
 
                 if (mounted) {
                   setState(() {
-                    _selectedProduct = p;
+                    _selectedProduct = p.copyWith(
+                      stockBureau: p.stockBureau + boxSize,
+                      stockReserve: p.stockReserve - boxSize,
+                    );
                     _quantity = 1;
                   });
                   showCustomSnackBar(
@@ -620,7 +1378,11 @@ class _SaleScreenState extends State<SaleScreen> {
                 }
               } catch (e) {
                 if (context.mounted) {
-                  showCustomSnackBar(context, message: 'Erreur transfert : $e', backgroundColor: Colors.red);
+                  showCustomSnackBar(
+                    context,
+                    message: 'Erreur transfert : $e',
+                    backgroundColor: Colors.red,
+                  );
                 }
               }
             },
@@ -631,129 +1393,13 @@ class _SaleScreenState extends State<SaleScreen> {
     );
   }
 
-  Widget _buildModernPaymentSelector() {
-    final methods = ['Crédit', 'Espèces', 'Lydia', 'Autre'];
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        return Container(
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(color: context.surfaceVariantColor, borderRadius: BorderRadius.circular(16)),
-          child: Row(
-            children: methods.map((m) {
-              final isSelected = _paymentMethod == m;
-              return Expanded(
-                child: InkWell(
-                  onTap: () => setState(() => _paymentMethod = m),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
-                    decoration: BoxDecoration(
-                      color: isSelected ? context.surfaceColor : Colors.transparent,
-                      borderRadius: BorderRadius.circular(12),
-                      boxShadow: isSelected ? [BoxShadow(color: Colors.black.withValues(alpha: context.isDark ? 0.2 : 0.05), blurRadius: 5)] : [],
-                    ),
-                    child: Center(
-                      child: Text(
-                        m,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.poppins(
-                          fontSize: constraints.maxWidth < 400 ? 11 : 13,
-                          fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                          color: isSelected ? Theme.of(context).primaryColor : context.textMuted,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
-        );
-      },
-    );
-  }
+  Future<void> _processSale(
+    NavigatorState navigator,
+    Product product,
+    int quantity,
+  ) async {
+    if (_selectedStudent == null) return;
 
-  Widget _buildQuantitySelector() {
-    final maxAvailable = (_selectedProduct != null && _selectedProduct!.trackStock)
-        ? _selectedProduct!.stockBureau
-        : 999;
-
-    return Column(
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            IconButton(
-              onPressed: _quantity > 1 ? () => setState(() => _quantity--) : null,
-              icon: const Icon(Icons.remove_circle_outline),
-              iconSize: 32,
-              color: Theme.of(context).primaryColor,
-            ),
-            const SizedBox(width: 24),
-            Text(
-              '$_quantity',
-              style: GoogleFonts.poppins(fontSize: 24, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(width: 24),
-            IconButton(
-              onPressed: (_quantity < maxAvailable) ? () => setState(() => _quantity++) : null,
-              icon: const Icon(Icons.add_circle_outline),
-              iconSize: 32,
-              color: Theme.of(context).primaryColor,
-            ),
-          ],
-        ),
-        if (_selectedProduct != null && _selectedProduct!.trackStock && _quantity >= maxAvailable && maxAvailable > 0)
-          Padding(
-            padding: const EdgeInsets.only(top: 4.0),
-            child: Text(
-              'Stock bureau maximum atteint ($maxAvailable dispo)',
-              style: TextStyle(fontSize: 11, color: Colors.orange.shade800, fontWeight: FontWeight.bold),
-            ),
-          ),
-      ],
-    );
-  }
-
-  Widget _buildCheckoutSection() {
-    final total = (_selectedProduct?.price ?? 0.0) * _quantity;
-    final canProcess = _selectedStudent != null && _selectedProduct != null;
-    final navigator = Navigator.of(context);
-
-    return Container(
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        color: context.surfaceColor,
-        borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: context.borderColor),
-        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: context.isDark ? 0.2 : 0.05), blurRadius: 20)],
-      ),
-      child: Column(
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text('Total', style: GoogleFonts.poppins(fontSize: 18, color: context.textMuted, fontWeight: FontWeight.w500)),
-              Text('${total.toStringAsFixed(2)} €', style: GoogleFonts.poppins(fontSize: 28, fontWeight: FontWeight.bold, color: Theme.of(context).primaryColor)),
-            ],
-          ),
-          const SizedBox(height: 24),
-          _isProcessing
-              ? const CircularProgressIndicator()
-              : ElevatedButton(
-                  onPressed: canProcess ? () => _processSale(navigator) : null,
-                  style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 60)),
-                  child: const Text('CONFIRMER L\'ACHAT'),
-                ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _processSale(NavigatorState navigator) async {
-    if (_selectedStudent == null || _selectedProduct == null) return;
-
-    // Vérification de la connexion Internet
     final firebaseService = context.read<FirebaseService>();
     final isConnected = await firebaseService.isConnected();
 
@@ -769,7 +1415,7 @@ class _SaleScreenState extends State<SaleScreen> {
     }
 
     setState(() => _isProcessing = true);
-    final totalPrice = _selectedProduct!.price * _quantity;
+    final totalPrice = product.price * quantity;
 
     if (_paymentMethod == 'Crédit' && _selectedStudent!.balance < totalPrice) {
       setState(() => _isProcessing = false);
@@ -781,7 +1427,9 @@ class _SaleScreenState extends State<SaleScreen> {
             children: [
               const Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 30),
               const SizedBox(width: 12),
-              const Expanded(child: Text('Solde insuffisant', overflow: TextOverflow.visible)),
+              const Expanded(
+                child: Text('Solde insuffisant', overflow: TextOverflow.visible),
+              ),
             ],
           ),
           content: Text(
@@ -802,9 +1450,7 @@ class _SaleScreenState extends State<SaleScreen> {
         ),
       );
 
-      if (confirm != true) {
-        return;
-      }
+      if (confirm != true) return;
       if (!mounted) return;
       setState(() => _isProcessing = true);
     }
@@ -825,12 +1471,12 @@ class _SaleScreenState extends State<SaleScreen> {
         studentName: _selectedStudent!.fullName,
         responsibleId: user?.id ?? 'unknown',
         responsibleName: user?.displayName ?? user?.email ?? 'Anonyme',
-        amount: _quantity.toDouble(),
+        amount: quantity.toDouble(),
         price: totalPrice,
         type: TransactionType.purchase,
         paymentMethod: finalPaymentMethod,
-        productId: _selectedProduct!.id.isNotEmpty ? _selectedProduct!.id : null,
-        productName: _selectedProduct!.name,
+        productId: product.id.isNotEmpty ? product.id : null,
+        productName: product.name,
         timestamp: DateTime.now(),
       );
 
@@ -838,7 +1484,6 @@ class _SaleScreenState extends State<SaleScreen> {
 
       if (!mounted) return;
 
-      // Affichage d'une popup de succès
       final shouldStay = await showDialog<bool>(
         context: context,
         barrierDismissible: false,
@@ -848,11 +1493,13 @@ class _SaleScreenState extends State<SaleScreen> {
             children: [
               const Icon(Icons.check_circle, color: Colors.green, size: 30),
               const SizedBox(width: 12),
-              const Expanded(child: Text('Vente Validée', overflow: TextOverflow.visible)),
+              const Expanded(
+                child: Text('Vente Validée', overflow: TextOverflow.visible),
+              ),
             ],
           ),
           content: Text(
-            'La vente de ${_selectedProduct!.name} (x$_quantity) pour ${_selectedStudent!.fullName} a été enregistrée avec succès.',
+            'La vente de ${product.name} (x$quantity) pour ${_selectedStudent!.fullName} a été enregistrée avec succès.',
             style: GoogleFonts.poppins(),
           ),
           actions: [
@@ -870,7 +1517,6 @@ class _SaleScreenState extends State<SaleScreen> {
 
       if (!mounted) return;
 
-      // Réinitialiser l'état local
       setState(() {
         _selectedProduct = null;
         _selectedStudent = null;
