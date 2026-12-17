@@ -1,10 +1,21 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Accès complet pour tout utilisateur authentifié
-    // Utile pour une application interne où tous les membres sont de confiance
+    // Vérifie que l'utilisateur authentifié possède bien un profil autorisé dans `users/{uid}`
+    function isAuthorizedUser() {
+      return request.auth != null &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    // Permet à un utilisateur authentifié de vérifier l'existence de son propre document
+    match /users/{userId} {
+      allow read: if request.auth != null && (request.auth.uid == userId || isAuthorizedUser());
+      allow write: if isAuthorizedUser();
+    }
+
+    // Accès complet aux autres collections uniquement pour les membres autorisés
     match /{document=**} {
-      allow read, write: if request.auth != null;
+      allow read, write: if isAuthorizedUser();
     }
   }
 }
