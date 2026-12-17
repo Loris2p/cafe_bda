@@ -108,6 +108,24 @@ class FirebaseService {
     return _firestore.collection('students').doc(student.id).update(student.toFirestore());
   }
 
+  /// Calcule le produit préféré d'un étudiant à partir de son historique d'achats.
+  /// Utilise une requête mono-champ (`studentId`) sans index composite requis.
+  Future<FavoriteProduct?> getStudentFavoriteProduct(String studentId) async {
+    return _traceOperation('firestore_student_favorite', (trace) async {
+      final snapshot = await _firestore
+          .collection('transactions')
+          .where('studentId', isEqualTo: studentId)
+          .get();
+
+      final transactions = snapshot.docs
+          .map((doc) => CafeTransaction.fromFirestore(doc))
+          .toList();
+
+      trace.setMetric('transactions_scanned', transactions.length);
+      return computeFavoriteProduct(transactions);
+    });
+  }
+
   // --- PRODUITS (CATALOGUE) ---
 
   /// Récupère la liste des produits en temps réel.

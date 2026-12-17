@@ -13,7 +13,9 @@ import '../core/app_theme.dart';
 import '../core/utils.dart';
 
 class SaleScreen extends StatefulWidget {
-  const SaleScreen({super.key});
+  final Student? initialStudent;
+
+  const SaleScreen({super.key, this.initialStudent});
 
   @override
   State<SaleScreen> createState() => _SaleScreenState();
@@ -34,6 +36,12 @@ class _SaleScreenState extends State<SaleScreen> {
   bool _isInitialized = false;
 
   @override
+  void initState() {
+    super.initState();
+    _selectedStudent = widget.initialStudent;
+  }
+
+  @override
   void dispose() {
     _otherPaymentController.dispose();
     super.dispose();
@@ -47,6 +55,11 @@ class _SaleScreenState extends State<SaleScreen> {
       _studentsStream = firebaseService.getStudents();
       _productsStream = firebaseService.getProducts();
       _isInitialized = true;
+    }
+
+    final pendingStudent = Provider.of<TabProvider>(context).consumePendingSaleStudent();
+    if (pendingStudent != null) {
+      _selectedStudent = pendingStudent;
     }
   }
 

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../models/student.dart';
+import '../models/transaction.dart';
 import '../services/firebase_service.dart';
 import '../widgets/data_table_widget.dart';
 import '../main.dart';
@@ -275,6 +276,8 @@ class _StudentListScreenState extends State<StudentListScreen> {
 
   void _showStudentDetails(BuildContext context, Student student) {
     final isAdmin = context.read<AdminProvider>().isAdmin;
+    final favoriteFuture =
+        context.read<FirebaseService>().getStudentFavoriteProduct(student.id);
     
     showDialog(
       context: context,
@@ -286,6 +289,21 @@ class _StudentListScreenState extends State<StudentListScreen> {
           children: [
             _InfoRow(label: 'N° Étudiant', value: student.studentId),
             _InfoRow(label: 'Classe', value: student.classGroup),
+            FutureBuilder<FavoriteProduct?>(
+              future: favoriteFuture,
+              builder: (context, snapshot) {
+                final String value;
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  value = '...';
+                } else if (snapshot.hasData && snapshot.data != null) {
+                  final fav = snapshot.data!;
+                  value = '${fav.productName} (${fav.totalCount})';
+                } else {
+                  value = 'Aucun achat';
+                }
+                return _InfoRow(label: 'Café préféré', value: value);
+              },
+            ),
             const Divider(height: 32),
             Container(
               padding: const EdgeInsets.all(20),
@@ -319,7 +337,7 @@ class _StudentListScreenState extends State<StudentListScreen> {
             ElevatedButton(
               onPressed: () {
                 Navigator.pop(ctx);
-                context.read<TabProvider>().setTab(1); // Index 1 est 'Vendre'
+                context.read<TabProvider>().openSaleForStudent(student);
               },
               child: const Text('Vendre'),
             ),
@@ -342,7 +360,15 @@ class _InfoRow extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(label, style: const TextStyle(color: Colors.grey)),
-          Text(value, style: const TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
         ],
       ),
     );

@@ -84,3 +84,66 @@ class CafeTransaction {
     };
   }
 }
+
+/// Résumé du produit le plus consommé par un étudiant.
+class FavoriteProduct {
+  final String productName;
+  final String? productId;
+  final int totalCount;
+
+  const FavoriteProduct({
+    required this.productName,
+    required this.totalCount,
+    this.productId,
+  });
+}
+
+/// Calcule le produit préféré à partir d'une liste de transactions d'un étudiant.
+/// Retourne `null` si aucun achat nommé n'est présent.
+FavoriteProduct? computeFavoriteProduct(List<CafeTransaction> transactions) {
+  final counts = <String, int>{};
+  final latestTimestamp = <String, DateTime>{};
+  final productIds = <String, String?>{};
+
+  for (final t in transactions) {
+    if (t.type != TransactionType.purchase) continue;
+    final name = t.productName?.trim();
+    if (name == null || name.isEmpty) continue;
+
+    final qty = t.amount.round() > 0 ? t.amount.round() : 1;
+    counts[name] = (counts[name] ?? 0) + qty;
+
+    final prevDate = latestTimestamp[name];
+    if (prevDate == null || t.timestamp.isAfter(prevDate)) {
+      latestTimestamp[name] = t.timestamp;
+      productIds[name] = t.productId;
+    }
+  }
+
+  if (counts.isEmpty) return null;
+
+  String? bestName;
+  int bestCount = -1;
+  DateTime? bestDate;
+
+  for (final entry in counts.entries) {
+    final name = entry.key;
+    final count = entry.value;
+    final date = latestTimestamp[name]!;
+
+    if (count > bestCount ||
+        (count == bestCount && (bestDate == null || date.isAfter(bestDate)))) {
+      bestName = name;
+      bestCount = count;
+      bestDate = date;
+    }
+  }
+
+  if (bestName == null) return null;
+
+  return FavoriteProduct(
+    productName: bestName,
+    productId: productIds[bestName],
+    totalCount: bestCount,
+  );
+}
