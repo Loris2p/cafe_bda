@@ -342,14 +342,9 @@ class _InventoryScreenState extends State<InventoryScreen> {
 
     return FilterChip(
       selected: isSelected,
-      label: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 16, color: isSelected ? Colors.white : context.textSecondary),
-          const SizedBox(width: 6),
-          Text(label, style: TextStyle(fontWeight: FontWeight.bold, color: isSelected ? Colors.white : context.textSecondary)),
-        ],
-      ),
+      avatar: Icon(icon, size: 16, color: isSelected ? Colors.white : context.textSecondary),
+      label: Text(label),
+      labelStyle: TextStyle(fontWeight: FontWeight.bold, color: isSelected ? Colors.white : context.textSecondary),
       selectedColor: theme.primaryColor,
       backgroundColor: context.surfaceColor,
       checkmarkColor: Colors.white,

@@ -16,6 +16,7 @@ import 'services/firebase_service.dart';
 import 'screens/main_screen.dart';
 import 'screens/change_password_screen.dart';
 import 'models/app_user.dart';
+import 'models/student.dart';
 import 'core/app_theme.dart';
 import 'core/utils.dart';
 import 'widgets/google_sign_in_button.dart';
@@ -78,11 +79,27 @@ class ThemeProvider with ChangeNotifier {
 /// Gère l'onglet sélectionné dans la navigation principale.
 class TabProvider with ChangeNotifier {
   int _selectedIndex = 0;
+  Student? _pendingSaleStudent;
+
   int get selectedIndex => _selectedIndex;
 
   void setTab(int index) {
     _selectedIndex = index;
     notifyListeners();
+  }
+
+  /// Ouvre l'onglet Vente (index 1) avec un étudiant pré-sélectionné.
+  void openSaleForStudent(Student student) {
+    _pendingSaleStudent = student;
+    _selectedIndex = 1;
+    notifyListeners();
+  }
+
+  /// Consomme l'étudiant en attente de pré-sélection sans déclencher de rebuild.
+  Student? consumePendingSaleStudent() {
+    final student = _pendingSaleStudent;
+    _pendingSaleStudent = null;
+    return student;
   }
 }
 
